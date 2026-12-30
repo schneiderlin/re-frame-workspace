@@ -341,7 +341,7 @@
                        :indicator (get-in state [:layout :views view-id :tab-indicator])
                        :close-attrs (when (get-in state [:layout :views view-id :closable?])
                                       {:type "button" :class "workspace-action" :aria-label (str "Close " label)
-                                       :on-click #(on-command {:op :close-tab :view-id view-id})})
+                                       :on-click #(on-command {:op :close-tab :view-id view-id :workspace-width (first @size*)})})
                        :attrs {:type "button" :role "tab" :title label :aria-selected (= view-id selected)
                                :data-view-tab (name view-id)
                                :data-preview (when preview? "true")

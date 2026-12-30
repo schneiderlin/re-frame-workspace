@@ -29,6 +29,15 @@
   (let [total (reduce + weights)]
     (mapv #(/ % total) weights)))
 
+(def gap 8)
+
+(defn gutter [span n] (min gap (/ span n)))
+
+(defn split-spans [length weights]
+  (let [n (count weights)
+        available (- length (* (gutter length n) (dec n)))]
+    (mapv #(* available %) (proportion weights))))
+
 (defn normalize
   "Prune empty branches and flatten ungrouped splits on the same axis."
   [node]
@@ -143,8 +152,40 @@
                              normalize)]
                 (if whole? (edit next moving-id #(assoc % :id source-id)) next)))))))))
 
-(defn- hide-view [layout view-id]
-  (let [root (:root layout)]
+(defn- redistribute-width [root views removed width]
+  ;; Work before pruning: a surviving group can itself receive extra width
+  ;; when its parent collapses. Vertical siblings share the same width.
+  (letfn [(grow? [{:keys [axis children selected]}]
+            (case axis
+              :x (some grow? children)
+              :y (every? grow? children)
+              (not (false? (get-in views [selected :grow?])))))
+          (place [{:keys [axis weights children] :as node} before after]
+            (case axis
+              :y (assoc node :children (mapv #(place % before after) children))
+              :x (let [old (split-spans before weights)
+                       kept (keep-indexed #(when (not= removed (:id %2)) %1) children)
+                       willing (filter #(grow? (children %)) kept)
+                       n (count kept)
+                       available (- after (* (dec n) (gutter after n)))
+                       extra (if (and (= before after) (= n (count weights))) 0
+                                 (- available (reduce + (map old kept))))
+                       recipients (if (seq willing) willing kept)
+                       total (reduce + (map weights recipients))
+                       sizes (reduce (fn [xs i] (update xs i + (* extra (/ (weights i) total)))) old recipients)
+                       scale (/ (reduce + (map weights kept)) available)]
+                   (cond-> (assoc node :children (mapv place children old sizes))
+                     (and (pos? extra) (seq willing) (< (count willing) n))
+                     (assoc :weights (reduce #(assoc %1 %2 (* scale (sizes %2))) weights kept))))
+              node))]
+    (place root width width)))
+
+(defn- hide-view [layout view-id root]
+  (let [changes (when-not (identical? root (:root layout))
+                  (for [[old new] (map vector (tree-seq :children :children (:root layout))
+                                       (tree-seq :children :children root))
+                        :when (not= (:weights old) (:weights new))]
+                    [(:id old) (mapv :id (:children old)) (:weights old) (:weights new)]))]
     (when-let [{:keys [id tabs] :as panel} (panel-of root view-id)]
       (let [parent (peek (pop (lineage root id)))
             i (index-of tabs view-id)
@@ -163,7 +204,7 @@
         (-> layout
             (assoc :root (normalize (edit root id #(remove-tabs % [view-id]))))
             (assoc-in [:hidden view-id] {:panel (assoc panel :tabs [view-id] :selected view-id)
-                                         :restore restore}))))))
+                                         :restore (cond-> restore (seq changes) (assoc :growth (vec changes)))}))))))
 
 (defn- show-view [{:keys [root generation] :as layout} view-id fallback]
   (when-let [{:keys [panel restore]} (get-in layout [:hidden view-id])]
@@ -188,13 +229,18 @@
             :else (dock root panel (or fallback {:kind :edge :node-id (:id root) :edge :right})
                         [::split generation]))]
       (when next-root
-        (-> layout (assoc :root (normalize next-root)) (update :hidden dissoc view-id))))))
+        ;; Undo automatic growth only if no drag or rearrangement superseded it.
+        (let [restored (reduce (fn [tree [id children old grown]]
+                                 (edit tree id #(if (and (= grown (:weights %)) (= children (mapv :id (:children %))))
+                                                  (assoc % :weights old) %)))
+                               next-root (:growth restore))]
+          (-> layout (assoc :root (normalize restored)) (update :hidden dissoc view-id)))))))
 
 (defn hidden? [state view-id]
   (contains? (get-in state [:layout :hidden]) view-id))
 
 (defn initial-state [layout initially-hidden]
-  {:layout (reduce #(or (hide-view %1 %2) %1)
+  {:layout (reduce #(or (hide-view %1 %2 (:root %1)) %1)
                    (-> layout (assoc :generation 0) (update :root normalize)) initially-hidden)
    :focused-node-id nil})
 
@@ -268,13 +314,21 @@
 
 (defn transition
   "Apply a semantic command to the current host-owned state. Invalid targets are no-ops."
-  [{:keys [layout focused-node-id] :as state} {:keys [op node-id view-id] :as command}]
+  [{:keys [layout focused-node-id] :as state} {:keys [op node-id view-id workspace-width] :as command}]
   ;; A structural command supersedes the gesture. Late pointer events must
   ;; never write through an index path into a replacement layout.
   (let [state (if (and (:resize state) (not (#{:resize-move :resize-end :resize-cancel :activate} op)))
                 (dissoc state :resize) state)
         root (:root layout)
-        path (when focused-node-id (lineage root focused-node-id))]
+        path (when focused-node-id (lineage root focused-node-id))
+        root (if (and (#{:close-tab :hide-view :toggle-view} op) (pos? (or workspace-width 0))
+                      (some #(false? (:grow? %)) (vals (:views layout))))
+               (let [visible (visible-root state)
+                     panel (panel-of visible view-id)]
+                 (if (= 1 (count (:tabs panel)))
+                   (edit root (:id visible) #(redistribute-width % (:views layout) (:id panel) workspace-width))
+                   root))
+               root)]
     (case op
       :resize-start (start-resize state command)
       :resize-move (resize-to state (:delta command))
@@ -305,11 +359,11 @@
                                  (if view-id [view-id] (:tabs (peek (lineage root (:panel-id command)))))))
                  :select (when-let [panel (panel-of root view-id)]
                            (assoc layout :root (edit root (:id panel) #(assoc % :selected view-id))))
-                 :hide-view (hide-view layout view-id)
+                 :hide-view (hide-view layout view-id root)
                  :show-view (or (show-view layout view-id (:target command))
                                 (:layout (when (panel-of root view-id)
                                            (transition state {:op :select :view-id view-id}))))
-                 :toggle-view (if (hidden? state view-id) (show-view layout view-id (:target command)) (hide-view layout view-id))
+                 :toggle-view (if (hidden? state view-id) (show-view layout view-id (:target command)) (hide-view layout view-id root))
                  nil)]
         (let [next-root (:root next-layout)
               focus (some #(when (lineage next-root (:id %)) (:id %)) (reverse path))

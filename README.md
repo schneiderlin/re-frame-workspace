@@ -41,6 +41,14 @@ with `:id`, `:panel-id`, `:display-mode` and `:visible?`. Return a stable
 component keyed by view identity, never by panel or tab position. Hidden views
 stay mounted. The host controls bindings, persistence and resource lifetimes.
 
+Set `:grow? false` on a view to prefer keeping its panel's current width when
+another column closes or hides. The selected tab controls this preference.
+Pass the visible workspace width in pixels as `:workspace-width` on `:close-tab`,
+`:hide-view` or `:toggle-view` (the built-in close button does this). Remaining
+columns share freed space by weight, excluding opted-out columns unless all opt
+out. Without a width the usual proportional layout applies. Dragging a divider
+and resizing the workspace still use the normal weights.
+
 ## Test the layout model
 
 Run from the library root with the Clojure CLI:

@@ -1,14 +1,12 @@
 (ns com.zihao.re-frame-workspace.interface.geometry
   (:require [com.zihao.re-frame-workspace.interface :as model]))
 
-(def gap 8)
+(def gap model/gap)
 (def bar-height 30)
 (def ^:private outer-dock-band 16)
 
-(defn- gutter [span n] (min gap (/ span n)))
-
 (defn opening-fraction [span {:keys [ratio min-px max-px min-remaining-px]}]
-  (let [available (- span (gutter span 2))
+  (let [available (- span (model/gutter span 2))
         size (max (or min-px 0) (min (or max-px available) (* available ratio)))]
     (when (and (< 0 size available) (>= (- available size) (or min-remaining-px 0)))
       (/ size available))))
@@ -30,10 +28,8 @@
                     horizontal? (= axis :x)
                     length (if horizontal? w h)
                     n (count children)
-                    gutter (gutter length n)
-                    available (- length (* gutter (dec n)))
-                    total (reduce + weights)
-                    spans (mapv #(* available (/ % total)) weights)
+                    gutter (model/gutter length n)
+                    spans (model/split-spans length weights)
                     offsets (reductions + 0 (map #(+ % gutter) spans))
                     at (if horizontal?
                          (fn [start size] [(+ x start) y size h])

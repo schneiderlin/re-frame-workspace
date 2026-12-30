@@ -53,6 +53,25 @@
     (is (= [2 4] (:weights (root hidden))))
     (is (= [2 4 6] (:weights (root restored))))))
 
+(deftest only-willing-columns-share-released-width
+  (let [initial (model/initial-state
+                 {:root {:kind :split :id :row :axis :x :weights [600 440 360]
+                         :children [(panel :a :chat) (panel :b :music) (panel :c :detail)]}
+                  :views {:music {:closable? true} :detail {:grow? false}}} [])
+        widths (fn [s] (mapv #(get-in % [:rect 2]) (:panels (geo/geometry (root s) 1416 800))))
+        close {:op :close-tab :view-id :music :workspace-width 1416}
+        hidden (model/transition initial (assoc close :op :hide-view))]
+    (is (= [1048 360] (widths hidden)))
+    (is (= [600 440 360] (widths (model/transition hidden {:op :show-view :view-id :music}))))
+    (is (= [1008 400] (widths (model/transition (resize initial 1 800 -40) close))))
+    (is (= [880 528] (widths (model/transition (assoc-in initial [:layout :views :chat :grow?] false) close))))
+    (testing "closing a grouped outer column expands only the willing inner column"
+      (let [[a b c] (:children (root initial))
+            grouped (assoc-in initial [:layout :root]
+                              {:kind :split :axis :x :id :outer :grouped? true :weights [968 440]
+                               :children [(assoc (root initial) :children [a c] :weights [600 360]) b]})]
+        (is (= [1048 360] (widths (model/transition grouped close))))))))
+
 (deftest live-divider-has-no-release-handoff
   (let [initial (model/initial-state layout [])
         start {:op :resize-start :span 1000 :seam {:node-id :root :left-id :group :right-id :d}}
